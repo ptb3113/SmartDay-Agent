@@ -8,9 +8,6 @@ Original file is located at
 """
 
 
-
-!pip install streamlit==1.38.0 pandas==2.2.2
-
 # ============================================================
 # STEP 1: Imports and page setup
 # ============================================================
