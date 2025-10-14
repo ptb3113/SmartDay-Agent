@@ -481,6 +481,22 @@ def schedule_day(
                 if blk.kind == "fixed":
                     compacted.append(blk)
     return compacted, end_dt
+  
+    # 5.7 ensure leisure/free-time tasks always appear near evening/night
+    leisure_keywords = ["fifa", "game", "movie", "film", "walk", "stroll",
+                        "relax", "rest", "nap", "hang", "watch"]
+    leisure_tasks = [t for t in tasks if any(k in t.title.lower() for k in leisure_keywords)]
+    scheduled_titles = [b.title.lower() for b in compacted]
+
+    for lt in leisure_tasks:
+        if not any(lt.title.lower() in s for s in scheduled_titles):
+            leisure_start = datetime.combine(start_time.date(), dtime(20, 30))
+            leisure_end = leisure_start + timedelta(hours=max(0.5, lt.duration_hours or 1))
+            if leisure_end > datetime.combine(start_time.date(), dtime(23, 0)):
+                leisure_end = datetime.combine(start_time.date(), dtime(23, 0))
+            compacted.append(PlanBlock(lt.title.capitalize(), leisure_start, leisure_end, "task"))
+
+    compacted.sort(key=lambda b: b.start)
 
 # -----------------------------------
 # STEP 6: Output Helpers & Generators
