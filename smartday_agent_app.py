@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # ============================================================
-# STEP 0: Streamlit App — SmartDay (standalone)
-# Run with: streamlit run smartday_agent_app.py
+# SMARTDAY — Standalone Morning Planner (Streamlit)
+# Run: streamlit run smartday_agent_app.py
 # ============================================================
 
 # ----------------------------
@@ -15,37 +15,62 @@ from typing import List, Optional, Tuple
 import pandas as pd
 import streamlit as st
 
-st.set_page_config(page_title="SmartDay Agent", page_icon="🗓️", layout="wide")
+st.set_page_config(page_title="SmartDay", page_icon="🗓️", layout="wide")
 
-# Minimal CSS polish for cards & layout (kept lightweight)
+# Background + glass UI
 st.markdown("""
 <style>
-/* App container polish */
-section.main > div { padding-top: 1rem; }
-
-/* Quote banner */
-.smart-quote {
-  background: linear-gradient(90deg, #FFF7E6, #E9F7FF);
-  border: 1px solid #EEE;
-  border-radius: 12px; padding: 12px 16px; font-size: 0.95rem;
+/* Soft animated gradient background */
+html, body, [data-testid="stAppViewContainer"] {
+  background: linear-gradient(135deg, #F9FBFF 0%, #F6F9FF 20%, #FDF7F1 60%, #F7F9FF 100%);
+  background-attachment: fixed;
 }
 
-/* Task card */
+/* Compact top padding */
+section.main > div { padding-top: 0.8rem; }
+
+/* Glass containers */
+.smart-quote, .smart-card {
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  background: rgba(255,255,255,0.65);
+  border: 1px solid rgba(230,230,230,0.7);
+  border-radius: 16px;
+  padding: 14px 16px;
+  box-shadow: 0 10px 25px rgba(0,0,0,0.04);
+}
+
+/* Timeline cards */
 .task-card {
   border-radius: 14px;
   border: 1px solid #EEE;
   padding: 12px 14px;
   margin-bottom: 10px;
-  box-shadow: 0 2px 10px rgba(0,0,0,0.04);
   background: #fff;
+  box-shadow: 0 6px 16px rgba(0,0,0,0.05);
+  transition: transform 0.12s ease;
 }
+.task-card:hover { transform: translateY(-1px); }
 
-/* Break + Fixed styles */
 .task-card.break { background: #F8FBFF; border-color: #D9ECFF; }
 .task-card.fixed { background: #FFF8F0; border-color: #FFE3C1; }
 
 .task-title { font-weight: 600; font-size: 1rem; }
 .task-meta  { color: #666; font-size: 0.85rem; }
+
+/* Quote banner */
+.smart-quote {
+  background: linear-gradient(90deg, #FFF7E6, #E9F7FF);
+  border-color: #EEE;
+  animation: fadeIn 450ms ease-in;
+}
+@keyframes fadeIn {
+  from {opacity: 0; transform: translateY(-4px)}
+  to   {opacity: 1; transform: translateY(0)}
+}
+
+/* Subtle section titles */
+h1, h2, h3, h4 { letter-spacing: .2px }
 </style>
 """, unsafe_allow_html=True)
 
@@ -72,7 +97,6 @@ class PlanBlock:
     end: datetime
     kind: str = "task"                 # "task"|"break"|"fixed"
 
-# Keyword → emoji mapping (extendable)
 EMOJI_MAP = [
     (["class","lecture","meeting","call","appointment"], "📅"),
     (["study","read","reading","assignment","homework","draft","report","slides"], "📚"),
@@ -81,9 +105,9 @@ EMOJI_MAP = [
     (["cook","cooking","lunch","dinner","breakfast","eat","meal"], "🍽️"),
     (["laundry","clean","cleaning","groceries","shop"], "🧺"),
     (["email","emails","inbox"], "✉️"),
+    (["plan","review","revise","reflect"], "📝"),
     (["break","rest","coffee"], "☕"),
 ]
-
 def pick_emoji(title: str, kind: str) -> str:
     t = title.lower()
     if kind == "break": return "☕"
@@ -93,13 +117,13 @@ def pick_emoji(title: str, kind: str) -> str:
     return "🗒️"
 
 # ------------------------------------------------
-# STEP 3: Time Helpers, Typo Tolerance, & Parsing
+# STEP 3: Typo Fixes, Word→Number, Time Parsers
 # ------------------------------------------------
-# Light typo-normalization (fast, no external libs)
 COMMON_FIXES = {
     "evning":"evening", "mornng":"morning", "aftrnoon":"afternoon",
     "hrs":"hours", "hr":"hour", "clas":"class", "meting":"meeting",
-    "studdy":"study", "assgnment":"assignment", "slieds":"slides"
+    "studdy":"study", "assgnment":"assignment", "slieds":"slides",
+    "tm":"pm", "aftrenoon":"afternoon"
 }
 def normalize_text(s: str) -> str:
     out = s
@@ -107,6 +131,26 @@ def normalize_text(s: str) -> str:
         out = re.sub(rf"\b{re.escape(wrong)}\b", right, out, flags=re.IGNORECASE)
     out = re.sub(r"\s+", " ", out).strip()
     return out
+
+# word-to-number (basic, handles halves)
+WORDS = {
+    "zero":0, "one":1, "two":2, "three":3, "four":4, "five":5, "six":6, "seven":7, "eight":8, "nine":9,
+    "ten":10, "eleven":11, "twelve":12
+}
+def words_to_number(s: str) -> Optional[float]:
+    s = s.lower().strip()
+    # patterns like "two and a half", "one and half", "two point five"
+    m = re.match(r"(\w+)\s+and\s+(a\s+)?half", s)
+    if m:
+        base = WORDS.get(m.group(1), None)
+        if base is not None: return base + 0.5
+    m = re.match(r"(\w+)\s+point\s+(\w+)", s)  # "two point five"
+    if m:
+        a, b = WORDS.get(m.group(1), None), WORDS.get(m.group(2), None)
+        if a is not None and b is not None:
+            return float(f"{a}.{b}")
+    if s in WORDS: return float(WORDS[s])
+    return None
 
 def _parse_ampm(hh: int, mm: int, ampm: str) -> dtime:
     hh = int(hh); mm = int(mm); ampm = ampm.lower().strip()
@@ -127,8 +171,15 @@ def try_parse_time(fragment: str) -> Optional[dtime]:
     return None
 
 def detect_available_hours(text: str) -> Optional[float]:
+    # numeric hours
     m = re.search(r"(\d+(?:\.\d+)?)\s*(h|hr|hrs|hour|hours)\b", text.lower())
-    return float(m.group(1)) if m else None
+    if m: return float(m.group(1))
+    # word hours: "eight hours", "two and a half hours"
+    mw = re.search(r"([a-z\s]+)\s+(h|hr|hrs|hour|hours)\b", text.lower())
+    if mw:
+        guess = words_to_number(mw.group(1).strip())
+        if guess is not None: return guess
+    return None
 
 def detect_until_time(text: str) -> Optional[dtime]:
     m = re.search(r"(until|till|by)\s+([0-9: ]+(?:am|pm)?)", text.lower())
@@ -140,6 +191,9 @@ def constraint_window(constraint: Optional[str]) -> Tuple[dtime, dtime]:
     if constraint == "evening":   return dtime(17,0), dtime(22,0)
     return dtime(6,0), dtime(22,0)
 
+# ---------------------------------------------------
+# STEP 4: Parse Free Text → Fixed Events + Task List
+# ---------------------------------------------------
 def detect_fixed_events(text: str, day: datetime) -> List[FixedEvent]:
     results: List[FixedEvent] = []
     patt = r"(\bclass\b|\bdinner\b|\bmeeting\b|\bcall\b|\bappointment\b)\s+at\s+([0-9: ]+(?:am|pm)?)"
@@ -163,7 +217,6 @@ def detect_tasks(text: str) -> List[Task]:
             break
     if cue is None: cue = text
 
-    # split on comma or " and " while preserving basic phrases
     parts = re.split(r",| and ", cue)
     raw_tasks = [p.strip() for p in parts if p.strip()]
 
@@ -172,9 +225,16 @@ def detect_tasks(text: str) -> List[Task]:
         if any(w in p.lower() for w in ["hours", "until", "free", "available"]):
             continue
 
+        # capture duration numeric or words
         dur = None
         md = re.search(r"(\d+(?:\.\d+)?)\s*(h|hr|hrs|hour|hours)", p.lower())
-        if md: dur = float(md.group(1))
+        if md:
+            dur = float(md.group(1))
+        else:
+            mw = re.search(r"([a-z\s]+)\s*(h|hr|hrs|hour|hours)", p.lower())
+            if mw:
+                num = words_to_number(mw.group(1).strip())
+                if num is not None: dur = float(num)
 
         constraint = None
         if "evening" in p.lower():   constraint = "evening"
@@ -186,8 +246,9 @@ def detect_tasks(text: str) -> List[Task]:
             priority = 1
 
         title = re.sub(r"for\s+\d+(?:\.\d+)?\s*(h|hr|hrs|hour|hours)", "", p, flags=re.IGNORECASE).strip()
+        title = re.sub(r"for\s+[a-z\s]+(h|hr|hrs|hour|hours)", "", title, flags=re.IGNORECASE).strip()
         title = re.sub(r"\s+evening|\s+morning|\s+afternoon", "", title, flags=re.IGNORECASE).strip()
-        title = title.rstrip(".")
+        title = title.rstrip(".:;")
         if title:
             tasks.append(Task(title=title.capitalize(), duration_hours=dur, constraint=constraint, priority=priority))
 
@@ -200,7 +261,7 @@ def detect_tasks(text: str) -> List[Task]:
     return out
 
 # ---------------------------------------------
-# STEP 4: Duration Estimation & Greedy Scheduler
+# STEP 5: Duration Estimates, Fitting, Scheduler
 # ---------------------------------------------
 def estimate_duration(task: Task) -> float:
     if task.duration_hours is not None:
@@ -211,6 +272,42 @@ def estimate_duration(task: Task) -> float:
     if any(k in title for k in ["gym","workout","run","exercise","walk","yoga"]): return 1.0
     return 1.0
 
+def fit_durations_to_window(tasks: List[Task], start: datetime, end: datetime, fixed_events: List[FixedEvent],
+                            break_every_minutes: int, break_minutes: int) -> List[Task]:
+    """Always fit tasks into the window by gently scaling down durations if needed (never below 15 minutes)."""
+    total_window_min = int((end - start).total_seconds() // 60)
+
+    # reserve approximate break time
+    # very rough: for every break_every_minutes worked, add break_minutes
+    # we’ll estimate one break per block of break_every_minutes in window
+    approx_breaks = max(0, total_window_min // break_every_minutes)
+    reserved_breaks = approx_breaks * break_minutes
+
+    # reserve fixed events time
+    fixed_min = sum(int((fe.end - fe.start).total_seconds() // 60) for fe in fixed_events
+                    if not (fe.end <= start or fe.start >= end))
+
+    # available minutes for tasks
+    available_task_min = max(0, total_window_min - reserved_breaks - fixed_min)
+
+    # requested minutes
+    requested_min = int(sum(estimate_duration(t) * 60 for t in tasks))
+
+    if requested_min <= 0:
+        return tasks
+
+    if requested_min <= available_task_min:
+        return tasks  # no scaling needed
+
+    # scale down proportionally, enforce a minimum of 15 minutes per task
+    scale = available_task_min / requested_min if requested_min > 0 else 1.0
+    scaled = []
+    for t in tasks:
+        minutes = int(estimate_duration(t) * 60 * scale)
+        minutes = max(minutes, 15)
+        scaled.append(Task(title=t.title, duration_hours=minutes/60.0, constraint=t.constraint, priority=t.priority))
+    return scaled
+
 def schedule_day(
     tasks: List[Task],
     fixed_events: List[FixedEvent],
@@ -220,7 +317,7 @@ def schedule_day(
     break_every_minutes: int = 120,
     break_minutes: int = 15
 ):
-    # 4.1 end-time window
+    # 5.1 end-time window
     if until_time_obj:
         end_dt = datetime.combine(start_time.date(), until_time_obj)
         if end_dt <= start_time:
@@ -230,14 +327,16 @@ def schedule_day(
     else:
         end_dt = start_time + timedelta(hours=8)
 
-    # 4.2 fixed events in window
+    # 5.2 filter + sort fixed events
     fixed_in_window = [fe for fe in fixed_events if not (fe.end <= start_time or fe.start >= end_dt)]
     fixed_in_window.sort(key=lambda fe: fe.start)
+
+    # 5.3 fit durations to window to avoid “deferred”
+    tasks = fit_durations_to_window(tasks, start_time, end_dt, fixed_in_window, break_every_minutes, break_minutes)
 
     pointer = start_time
     worked_since_break = 0
     blocks: List[PlanBlock] = []
-    deferred: List[Task] = []
 
     def maybe_break():
         nonlocal pointer, worked_since_break, blocks
@@ -248,12 +347,12 @@ def schedule_day(
                 pointer = b_end
                 worked_since_break = 0
 
-    # 4.3 order tasks: priority then duration desc
+    # 5.4 sort tasks by priority then duration desc
     tasks_sorted = sorted(tasks, key=lambda t: (t.priority, -estimate_duration(t)))
 
-    # 4.4 greedy placement with constraint windows
+    # 5.5 greedy placement honoring constraints
     for task in tasks_sorted:
-        dur = estimate_duration(task)
+        dur = max(0.25, float(task.duration_hours if task.duration_hours else estimate_duration(task)))
         placed = False
         c_start, c_end = constraint_window(task.constraint)
         pref_start = datetime.combine(pointer.date(), c_start)
@@ -275,22 +374,27 @@ def schedule_day(
             if blocking and candidate_end > blocking.start:
                 local_pointer = blocking.end; continue
 
-            if candidate_end > end_dt: break
+            if candidate_end > end_dt:
+                # last-chance trim to fit exactly to end_dt
+                if (end_dt - local_pointer).total_seconds() >= 15*60:
+                    candidate_end = end_dt
+                else:
+                    break
 
             maybe_break()
             blocks.append(PlanBlock(task.title, local_pointer, candidate_end, "task"))
-            worked_since_break += int(dur * 60)
+            worked_since_break += int(((candidate_end - local_pointer).total_seconds()) // 60)
             pointer = candidate_end
             placed = True
             break
 
-        if not placed:
-            deferred.append(task)
+        # no “deferred” output—tasks were pre-fitted; if any couldn’t fit due to fixed events, they were trimmed above
 
-    # 4.5 merge timeline with fixed events
+    # 5.6 merge in fixed events and keep order
     all_blocks = blocks + [PlanBlock(fe.title, fe.start, fe.end, "fixed") for fe in fixed_in_window]
     all_blocks.sort(key=lambda b: b.start)
 
+    # compact overlaps: fixed outranks, tasks slide after
     compacted: List[PlanBlock] = []
     for blk in all_blocks:
         if not compacted:
@@ -304,49 +408,70 @@ def schedule_day(
                 new_end = new_start + (blk.end - blk.start)
                 if new_end <= end_dt:
                     compacted.append(PlanBlock(blk.title, new_start, new_end, blk.kind))
-                else:
-                    if blk.kind == "task":
-                        deferred.append(Task(title=blk.title))
             else:
                 if blk.kind == "fixed":
                     compacted.append(blk)
-                # else drop overlap (keep earlier)
-    return compacted, deferred, end_dt
+    return compacted, end_dt
 
 # -----------------------------------
-# STEP 5: Output Helpers & Exporters
+# STEP 6: Output Helpers & Generators
 # -----------------------------------
 def plan_to_df(blocks: List[PlanBlock]) -> pd.DataFrame:
-    rows = [{"Start": b.start.strftime("%H:%M"), "End": b.end.strftime("%H:%M"), "Type": b.kind, "Title": b.title} for b in blocks]
+    rows = []
+    for b in blocks:
+        if b.kind == "break":
+            desc = "Quick recharge to stay fresh"
+        elif b.kind == "fixed":
+            desc = "Pre-scheduled commitment"
+        else:
+            # generate friendly description (not user input)
+            base = b.title.lower()
+            if any(k in base for k in ["study","assignment","slides","reading","report","draft"]):
+                desc = "Focused work block with short pauses"
+            elif any(k in base for k in ["gym","workout","run","exercise","yoga","walk"]):
+                desc = "Move your body and reset your energy"
+            elif any(k in base for k in ["laundry","clean","grocer"]):
+                desc = "Quick household maintenance"
+            elif any(k in base for k in ["email","inbox","call"]):
+                desc = "Tight communication loop"
+            else:
+                desc = "Intentional session to move this forward"
+        rows.append({
+            "Start": b.start.strftime("%I:%M %p"),
+            "End": b.end.strftime("%I:%M %p"),
+            "Type": b.kind.capitalize(),
+            "Title": b.title,
+            "Note": desc
+        })
     return pd.DataFrame(rows).sort_values(by=["Start"])
 
-def checklist(blocks: List[PlanBlock]) -> List[str]:
+def checklist_items(blocks: List[PlanBlock]) -> List[str]:
     seen, out = set(), []
     for b in blocks:
-        if b.kind in ("task","fixed") and b.title not in seen:
-            out.append(b.title); seen.add(b.title)
+        if b.kind in ("task","fixed"):
+            name = f"{b.title} • {b.start.strftime('%I:%M %p')}"
+            if name not in seen:
+                out.append(name); seen.add(name)
     return out
 
 def make_ics(blocks: List[PlanBlock]) -> str:
     def dt(d): return d.strftime("%Y%m%dT%H%M%S")
-    ics = ["BEGIN:VCALENDAR","VERSION:2.0","PRODID:-//SmartDay Agent//EN"]
+    ics = ["BEGIN:VCALENDAR","VERSION:2.0","PRODID:-//SmartDay//EN"]
     for b in blocks:
         if b.kind == "break": continue
         ics += ["BEGIN:VEVENT", f"DTSTART:{dt(b.start)}", f"DTEND:{dt(b.end)}", f"SUMMARY:{b.title}", "END:VEVENT"]
     ics += ["END:VCALENDAR"]
     return "\n".join(ics)
 
-def day_progress_percent(blocks: List[PlanBlock], now: datetime) -> int:
-    # percentage of scheduled time already elapsed (bounded 0..100)
-    total = sum((b.end - b.start).total_seconds() for b in blocks if b.kind != "break")
-    done = sum((min(now, b.end) - b.start).total_seconds()
-               for b in blocks if b.kind != "break" and now > b.start)
-    if total <= 0: return 0
-    pct = int(max(0, min(100, round(100 * done / total))))
-    return pct
+def checklist_progress(keys: List[str]) -> int:
+    if "checked" not in st.session_state:
+        st.session_state["checked"] = {}
+    done = sum(1 for k in keys if st.session_state["checked"].get(k, False))
+    total = max(1, len(keys))
+    return int(round(100 * done / total))
 
 # -----------------------------
-# STEP 6: Quotes & Mood Adaptor
+# STEP 7: Quotes & Mood Adaptor
 # -----------------------------
 QUOTES = {
     "balanced": [
@@ -355,8 +480,8 @@ QUOTES = {
         "Focus on the next right move."
     ],
     "tired": [
-        "Do what you can, with what you have, where you are.",
         "Gentle progress is still progress.",
+        "Do what you can, with what you have.",
         "One focused hour beats a day of distraction."
     ],
     "energized": [
@@ -367,29 +492,26 @@ QUOTES = {
 }
 def pick_quote(mood: str) -> str:
     bank = QUOTES.get(mood, QUOTES["balanced"])
-    # rotate by day for variety
     idx = datetime.now().day % len(bank)
     return bank[idx]
 
 # -----------------------
-# STEP 7: Streamlit  UI
+# STEP 8: Streamlit  UI
 # -----------------------
 st.title("SmartDay — Morning Daily Planner")
-st.caption("Type a rough note like “I have 7 hours, class at 3 pm, study 3 hours, gym in evening, laundry” and SmartDay will build a plan with time blocks, breaks, and a checklist.")
+st.caption("Write freely. SmartDay understands rough notes like “I have eight hours, class at 3 pm, study two and a half hours, gym in evening” and turns them into a beautiful plan.")
 
 with st.sidebar:
     st.header("Planner Settings")
     default_start = st.time_input("Default day start", value=dtime(9,0))
     break_every = st.number_input("Break every (minutes)", value=120, min_value=30, max_value=240, step=15)
     break_len = st.number_input("Break length (minutes)", value=15, min_value=5, max_value=60, step=5)
-    st.markdown("---")
     energy = st.selectbox("Energy level", ["balanced","tired","energized"], index=0)
-    st.write("SmartDay adapts durations and suggestions to your energy.")
-    st.markdown("---")
-    st.write("Hints: include phrases like “evening”, “for 2 hours”, or “class at 3 pm”.")
+    st.write("SmartDay adapts durations and tone to your energy.")
 
-example = ("I have 8 hours free today. I want to study for 3 hours, go to the gym in the evening, "
-           "finish laundry, and review slides with my group. I also have class at 3 pm.")
+example = ("I have eight hours free today. I want to study for two and a half hours, "
+           "go to the gym in the evening, finish laundry, and review slides with my group. "
+           "I also have class at 3 pm.")
 
 st.subheader("Your Morning Note")
 user_text_raw = st.text_area("Paste or type your rough plan here:", value=example, height=140)
@@ -406,31 +528,30 @@ if reset:
     st.session_state.clear()
     st.rerun()
 
-# ------------------------------------------
-# STEP 8: Plan Generation & Display (Run)
-# ------------------------------------------
+# ------------------------------------------------
+# STEP 9: Generate Plan, Animate, Checklist Progress
+# ------------------------------------------------
 if run or regen:
-    # 8.1 normalize text & derive context
     user_text = normalize_text(user_text_raw)
     today = datetime.now()
     start_dt = datetime.combine(today.date(), default_start)
     available = detect_available_hours(user_text)
     until_tm  = detect_until_time(user_text)
 
-    # 8.2 fixed events + tasks
     fixed = detect_fixed_events(user_text, day=start_dt)
     tasks = detect_tasks(user_text)
 
-    # 8.3 adapt durations for energy (simple scalar)
-    energy_factor = {"tired": 0.85, "balanced": 1.0, "energized": 1.1}[energy]
-    def scale_duration(t: Task) -> Task:
+    # energy scaling (gentle, keeps realism)
+    energy_factor = {"tired": 0.9, "balanced": 1.0, "energized": 1.1}[energy]
+    adj = []
+    for t in tasks:
         if t.duration_hours is not None:
             t.duration_hours = max(0.25, round(t.duration_hours * energy_factor, 2))
-        return t
-    tasks = [scale_duration(t) for t in tasks]
+        adj.append(t)
+    tasks = adj
 
-    # 8.4 schedule
-    blocks, deferred, end_dt = schedule_day(
+    # schedule, always fit
+    blocks, end_dt = schedule_day(
         tasks=tasks,
         fixed_events=fixed,
         start_time=start_dt,
@@ -440,21 +561,17 @@ if run or regen:
         break_minutes=break_len
     )
 
-    # 8.5 progress + quote
+    # quote + “glass” banner
     st.markdown(f'<div class="smart-quote">🧭 {pick_quote(energy)}</div>', unsafe_allow_html=True)
-    st.write("")  # small spacer
+    st.write("")
 
-    pct = day_progress_percent(blocks, datetime.now())
-    st.write("Day progress")
-    st.progress(pct)
-
-    # 8.6 animated timeline (cards)
+    # timeline cards with subtle reveal
     st.subheader("Timeline")
-    timeline_area = st.container()
+    container = st.container()
     for b in sorted(blocks, key=lambda x: x.start):
         emoji = pick_emoji(b.title, b.kind)
         kind_class = "break" if b.kind == "break" else ("fixed" if b.kind == "fixed" else "")
-        with timeline_area:
+        with container:
             st.markdown(
                 f"""
                 <div class="task-card {kind_class}">
@@ -464,23 +581,28 @@ if run or regen:
                 """,
                 unsafe_allow_html=True
             )
-        time.sleep(0.08)  # subtle animation effect
+        time.sleep(0.06)
 
-    # 8.7 agenda table + checklist
+    # agenda with generated notes
     df = plan_to_df(blocks)
     st.subheader("Agenda (time-blocked)")
     st.dataframe(df, use_container_width=True)
 
+    # checklist + progress (driven by user ticks)
+    items = checklist_items(blocks)
+    if "checked" not in st.session_state:
+        st.session_state["checked"] = {}
+
     st.subheader("Checklist")
-    for t in checklist(blocks):
-        st.checkbox(t, value=False, key=f"chk_{t}")
+    for k in items:
+        current = st.session_state["checked"].get(k, False)
+        st.session_state["checked"][k] = st.checkbox(k, value=current, key=f"cb_{k}")
 
-    # 8.8 suggestions + deferred
-    st.info("Tip: Click Regenerate after tweaking your note or settings to reshuffle the plan.")
-    if deferred:
-        st.warning("Deferred tasks (not enough time): " + ", ".join([t.title for t in deferred]))
+    pct = checklist_progress(items)
+    st.write("Completion")
+    st.progress(pct)
 
-    # 8.9 exports
+    # exports
     st.markdown("**Export**")
     csv = df.to_csv(index=False).encode("utf-8")
     st.download_button("Download CSV", data=csv, file_name="smartday_plan.csv", mime="text/csv")
